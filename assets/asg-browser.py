@@ -11,6 +11,7 @@ from uuid import uuid4
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt, QUrl
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PyQt6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile,
                                    QWebEngineSettings, QWebEngineUrlRequestInterceptor)
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -90,8 +91,52 @@ def wipe_folder(folder, keep_cookie, keep_storage):
             target.unlink(missing_ok=True)
 
 
+AD_FILE = CONFIG_DIR / "adblock_hosts.txt"
+AD_LIST_URL = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+# Daftar bawaan; daftar lengkap diunduh lewat menu
+AD_DOMAINS = """doubleclick.net googlesyndication.com googleadservices.com
+googletagservices.com google-analytics.com googletagmanager.com adservice.google.com
+adnxs.com adsrvr.org amazon-adsystem.com criteo.com criteo.net taboola.com outbrain.com
+pubmatic.com rubiconproject.com openx.net scorecardresearch.com quantserve.com
+hotjar.com popads.net propellerads.com mgid.com adform.net""".split()
+
+
+def parse_hosts(text):
+    found = set()
+    for line in text.splitlines():
+        parts = line.split("#")[0].split()
+        if len(parts) >= 2 and parts[0] == "0.0.0.0" and parts[1] != "0.0.0.0":
+            found.add(parts[1].lower())
+    return found
+
+
+class AdBlock:
+    def __init__(self):
+        self.enabled = True
+        self.domains = set(AD_DOMAINS)
+
+    def load(self):
+        try:
+            self.domains |= parse_hosts(AD_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+
+    def blocks(self, host):
+        parts = host.lower().split(".")
+        return self.enabled and any(".".join(parts[i:]) in self.domains
+                                    for i in range(len(parts) - 1))
+
+
+ADBLOCK = AdBlock()
+
+
 class Privacy(QWebEngineUrlRequestInterceptor):
     def interceptRequest(self, info):
+        # Halaman yang sengaja dibuka tidak diblokir, hanya isinya
+        main = info.ResourceType.ResourceTypeMainFrame
+        if info.resourceType() != main and ADBLOCK.blocks(info.requestUrl().host()):
+            info.block(True)
+            return
         info.setHttpHeader(b"DNT", b"1")
         info.setHttpHeader(b"Sec-GPC", b"1")
 
@@ -251,6 +296,11 @@ class Browser(QWidget):
         self.fill_containers()
         menu.addAction("Tambah ke bookmark", self.add_bookmark)
         menu.addAction("Daftar bookmark", self.show_bookmarks)
+        blocker = menu.addAction("Blokir iklan")
+        blocker.setCheckable(True)
+        blocker.setChecked(ADBLOCK.enabled)
+        blocker.toggled.connect(self.set_adblock)
+        menu.addAction("Perbarui daftar blokir", lambda *_: self.update_adblock())
         menu.addAction("Pengaturan", self.show_settings)
         menu.addAction("Tentang", self.about)
         menu_btn.setMenu(menu)
@@ -459,6 +509,32 @@ class Browser(QWidget):
         self.status.setText(message)
         self.status.show()
 
+    # --- pemblokir iklan ---
+    def set_adblock(self, enabled):
+        ADBLOCK.enabled = enabled
+        save_json(SETTINGS_FILE, {**load_json(SETTINGS_FILE, {}), "adblock": enabled})
+        self.view().reload()
+
+    def update_adblock(self):
+        self.notify("Mengunduh daftar blokir...")
+        self.network = QNetworkAccessManager(self)
+        request = QNetworkRequest(QUrl(AD_LIST_URL))
+        request.setTransferTimeout(120000)
+        reply = self.network.get(request)
+
+        def done():
+            text = bytes(reply.readAll()).decode("utf-8", "ignore")
+            found = parse_hosts(text)
+            if reply.error() == reply.NetworkError.NoError and len(found) > 1000:
+                AD_FILE.write_text(text, encoding="utf-8")
+                ADBLOCK.domains = set(AD_DOMAINS) | found
+                self.notify(f"Daftar blokir diperbarui: {len(ADBLOCK.domains)} domain")
+            else:
+                self.notify("Gagal mengunduh daftar blokir, coba lagi nanti")
+            reply.deleteLater()
+
+        reply.finished.connect(done)
+
     # --- menu ---
     def add_bookmark(self):
         url = self.view().url().toString()
@@ -514,7 +590,8 @@ class Browser(QWidget):
             layout.addWidget(widget)
         if dialog.exec():
             # self.settings tetap dipakai sampai ditutup; yang baru berlaku saat dibuka lagi
-            save_json(SETTINGS_FILE, {"save_cookies": cookies.isChecked(),
+            save_json(SETTINGS_FILE, {**load_json(SETTINGS_FILE, {}),
+                                      "save_cookies": cookies.isChecked(),
                                       "save_storage": storage.isChecked()})
             QMessageBox.information(self, "Pengaturan",
                                     "Tutup lalu buka lagi ASG Browser untuk menerapkan.")
@@ -549,8 +626,10 @@ class Browser(QWidget):
 
 def main():
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    settings = {"save_cookies": False, "save_storage": False,
+    settings = {"save_cookies": False, "save_storage": False, "adblock": True,
                 **load_json(SETTINGS_FILE, {})}
+    ADBLOCK.enabled = settings["adblock"]
+    ADBLOCK.load()
     wipe(settings)  # bersihkan sisa sesi sebelumnya (termasuk jika sempat crash)
     app = QApplication(sys.argv)
     app.setDesktopFileName("asg-browser")  # agar ikon taskbar cocok dengan menu
