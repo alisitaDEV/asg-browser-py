@@ -333,6 +333,8 @@ class Browser(QWidget):
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.currentChanged.connect(self.switch)
+        self.tabs.setMovable(True)
+        self.tabs.tabMoved.connect(self.tab_moved)
         self.tabs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tabs.customContextMenuRequested.connect(self.tab_menu)
         self.stack = QStackedWidget()
@@ -631,6 +633,13 @@ class Browser(QWidget):
             self.stack.setCurrentIndex(index)
             self.set_url(self.view(), self.view().url())
             self.sync_devtools()
+
+    def tab_moved(self, old, new):
+        # Urutan halaman harus selalu sama dengan urutan tab
+        view = self.stack.widget(old)
+        self.stack.removeWidget(view)
+        self.stack.insertWidget(new, view)
+        self.stack.setCurrentIndex(self.tabs.currentIndex())
 
     def sync_devtools(self):
         view = self.view()
