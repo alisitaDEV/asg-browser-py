@@ -44,6 +44,11 @@ Memisahkan akun antar tab, mirip Multi-Account Containers di Firefox. Tiap conta
 | `Ctrl+L` | Fokus ke kolom URL |
 | `F5` | Muat ulang halaman |
 
+<img width="1366" height="768" alt="Screenshot_20261231_054748" src="https://github.com/user-attachments/assets/f28b9d77-bdf7-4c8d-936f-00c2fad94c7b" />
+<img width="1366" height="768" alt="Screenshot_20261231_054802" src="https://github.com/user-attachments/assets/0cc236f5-f430-4c26-bf2b-6785036f37d5" />
+<img width="1366" height="768" alt="Screenshot_20261231_054845" src="https://github.com/user-attachments/assets/d450b3ca-73fe-4e30-b638-74edc7547583" />
+
+
 ## Instalasi
 
 Ditujukan untuk Linux Mint, Ubuntu, atau Debian versi baru. Skrip juga menyediakan dukungan untuk Fedora dan Arch Linux.
