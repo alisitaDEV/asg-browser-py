@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt, QUrl
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import (QColor, QIcon, QKeySequence, QPainter, QPixmap,
+                         QShortcut)
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PyQt6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile,
                                    QWebEngineSettings, QWebEngineUrlRequestInterceptor)
@@ -173,6 +174,7 @@ class View(QWebEngineView):
     def __init__(self, browser, container=None):
         super().__init__()
         self.browser, self.container = browser, container
+        self.devtools = None
         self.setPage(QWebEnginePage(browser.profile_for(container), self))
 
     def contextMenuEvent(self, event):
@@ -183,8 +185,40 @@ class View(QWebEngineView):
             self.browser.add_targets(
                 menu.addMenu("Buka link di container"),
                 lambda container: self.browser.add_tab(link, container))
+        menu.removeAction(self.pageAction(QWebEnginePage.WebAction.InspectElement))
+        if not self.url().isEmpty():
+            menu.addSeparator()
+            menu.addAction("Inspek elemen (F12)", lambda *_: self.inspect())
         menu.exec(event.globalPos())
         menu.deleteLater()
+
+    def devtools_window(self):
+        if self.devtools is None:
+            tools = QWebEngineView(self)
+            tools.setWindowFlag(Qt.WindowType.Window)
+            tools.setWindowTitle("Inspek elemen - ASG Browser")
+            tools.resize(900, 500)
+            tools.setPage(QWebEnginePage(self.page().profile(), tools))
+            self.page().setDevToolsPage(tools.page())
+            QShortcut(QKeySequence("F12"), tools, tools.close)
+            self.devtools = tools
+        return self.devtools
+
+    def show_devtools(self):
+        tools = self.devtools_window()
+        tools.show()
+        tools.raise_()
+        tools.activateWindow()
+
+    def inspect(self):  # langsung menyorot elemen yang diklik kanan
+        self.show_devtools()
+        self.triggerPageAction(QWebEnginePage.WebAction.InspectElement)
+
+    def toggle_devtools(self):
+        if self.devtools is not None and self.devtools.isVisible():
+            self.devtools.close()
+        elif not self.url().isEmpty():
+            self.show_devtools()
 
     def createWindow(self, _type):  # link target=_blank dibuka di tab baru
         return self.browser.add_tab(container=self.container)
@@ -329,10 +363,9 @@ class Browser(QWidget):
         layout.addWidget(self.stack, 1)
         layout.addWidget(self.status)
 
-        from PyQt6.QtGui import QKeySequence, QShortcut
         for keys, slot in (("Ctrl+T", self.add_tab),
                            ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
-                           ("Ctrl+L", self.focus_url), ("F5", lambda: self.view().reload())):
+                           ("Ctrl+L", self.focus_url), ("F12", lambda: self.view().toggle_devtools()), ("F5", lambda: self.view().reload())):
             QShortcut(QKeySequence(keys), self, slot)
         self.add_tab()
 
