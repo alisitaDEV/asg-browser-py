@@ -18,7 +18,7 @@ from PyQt6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile,
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMenu, QMessageBox, QPushButton,
+                             QListWidgetItem, QMenu, QMessageBox, QPushButton, QSplitter,
                              QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
 CONFIG_DIR = Path.home() / ".config" / "asg-browser"
@@ -174,7 +174,10 @@ class View(QWebEngineView):
     def __init__(self, browser, container=None):
         super().__init__()
         self.browser, self.container = browser, container
-        self.devtools = None
+        self.devtools, self.devtools_open = None, False
+        self.page().settings().setAttribute(
+            QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+        self.page().fullScreenRequested.connect(browser.page_fullscreen)
         self.setPage(QWebEnginePage(browser.profile_for(container), self))
 
     def contextMenuEvent(self, event):
@@ -192,31 +195,27 @@ class View(QWebEngineView):
         menu.exec(event.globalPos())
         menu.deleteLater()
 
-    def devtools_window(self):
-        if self.devtools is None:
-            tools = QWebEngineView(self)
-            tools.setWindowFlag(Qt.WindowType.Window)
-            tools.setWindowTitle("Inspek elemen - ASG Browser")
-            tools.resize(900, 500)
-            tools.setPage(QWebEnginePage(self.page().profile(), tools))
-            self.page().setDevToolsPage(tools.page())
-            QShortcut(QKeySequence("F12"), tools, tools.close)
-            self.devtools = tools
-        return self.devtools
-
     def show_devtools(self):
-        tools = self.devtools_window()
-        tools.show()
-        tools.raise_()
-        tools.activateWindow()
+        if self.devtools is None:
+            self.devtools = QWebEngineView()
+            self.devtools.setPage(QWebEnginePage(self.page().profile(), self.devtools))
+            self.devtools.page().windowCloseRequested.connect(self.hide_devtools)
+            self.page().setDevToolsPage(self.devtools.page())
+            self.browser.devstack.addWidget(self.devtools)
+        self.devtools_open = True
+        self.browser.sync_devtools()
+
+    def hide_devtools(self):
+        self.devtools_open = False
+        self.browser.sync_devtools()
 
     def inspect(self):  # langsung menyorot elemen yang diklik kanan
         self.show_devtools()
         self.triggerPageAction(QWebEnginePage.WebAction.InspectElement)
 
     def toggle_devtools(self):
-        if self.devtools is not None and self.devtools.isVisible():
-            self.devtools.close()
+        if self.devtools_open:
+            self.hide_devtools()
         elif not self.url().isEmpty():
             self.show_devtools()
 
@@ -310,8 +309,15 @@ class Browser(QWidget):
         self.tabs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tabs.customContextMenuRequested.connect(self.tab_menu)
         self.stack = QStackedWidget()
+        self.devstack = QStackedWidget()
+        self.devstack.hide()
+        self.fullscreen = self.before_video = self.was_maximized = False
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(self.stack)
+        split.addWidget(self.devstack)
+        split.setSizes([650, 450])
 
-        top = TitleBar()
+        self.top = top = TitleBar()
         row1 = QHBoxLayout(top)
         row1.setContentsMargins(2, 0, 0, 0)
         row1.addWidget(self.tabs)
@@ -331,7 +337,8 @@ class Browser(QWidget):
 
         self.url = QLineEdit(placeholderText="Cari atau ketik alamat")
         self.url.returnPressed.connect(self.navigate)
-        row2 = QHBoxLayout()
+        self.navbar = QWidget()
+        row2 = QHBoxLayout(self.navbar)
         row2.addWidget(button("←", lambda: self.view().back(), "Kembali"))
         row2.addWidget(button("→", lambda: self.view().forward(), "Maju"))
         row2.addWidget(button("⟳", lambda: self.view().reload(), "Muat ulang"))
@@ -359,15 +366,44 @@ class Browser(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)  # tepi untuk ubah ukuran
         layout.addWidget(top)
-        layout.addLayout(row2)
-        layout.addWidget(self.stack, 1)
+        layout.addWidget(self.navbar)
+        layout.addWidget(split, 1)
         layout.addWidget(self.status)
 
         for keys, slot in (("Ctrl+T", self.add_tab),
                            ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
                            ("Ctrl+L", self.focus_url), ("F12", lambda: self.view().toggle_devtools()), ("F5", lambda: self.view().reload())):
             QShortcut(QKeySequence(keys), self, slot)
+        QShortcut(QKeySequence("F11"), self,
+                  lambda: self.set_fullscreen(not self.fullscreen))
+        self.escape = QShortcut(QKeySequence("Escape"), self,
+                                lambda: self.set_fullscreen(False))
+        self.escape.setEnabled(False)  # Esc hanya diambil saat layar penuh
         self.add_tab()
+
+    # --- layar penuh ---
+    def set_fullscreen(self, on):
+        if on == self.fullscreen:
+            return
+        self.fullscreen = on
+        self.top.setVisible(not on)
+        self.navbar.setVisible(not on)
+        self.escape.setEnabled(on)
+        if on:
+            self.was_maximized = self.isMaximized()
+            self.showFullScreen()
+        else:
+            self.before_video = False
+            self.view().triggerPageAction(QWebEnginePage.WebAction.ExitFullScreen)
+            self.showMaximized() if self.was_maximized else self.showNormal()
+
+    def page_fullscreen(self, request):  # tombol layar penuh pada video, dll.
+        request.accept()
+        if request.toggleOn():
+            self.before_video = self.fullscreen
+            self.set_fullscreen(True)
+        else:
+            self.set_fullscreen(self.before_video)
 
     # --- tab & navigasi ---
     def view(self):
@@ -539,6 +575,15 @@ class Browser(QWidget):
         if 0 <= index < self.stack.count():
             self.stack.setCurrentIndex(index)
             self.set_url(self.view(), self.view().url())
+            self.sync_devtools()
+
+    def sync_devtools(self):
+        view = self.view()
+        if view and view.devtools_open:
+            self.devstack.setCurrentWidget(view.devtools)
+            self.devstack.show()
+        else:
+            self.devstack.hide()
 
     def close_tab(self, index):
         if self.tabs.count() == 1:
@@ -546,6 +591,9 @@ class Browser(QWidget):
         view = self.stack.widget(index)
         self.stack.removeWidget(view)
         self.tabs.removeTab(index)
+        if view.devtools:
+            self.devstack.removeWidget(view.devtools)
+            view.devtools.deleteLater()
         view.deleteLater()
         self.switch(self.tabs.currentIndex())
 
@@ -667,9 +715,14 @@ class Browser(QWidget):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout = QVBoxLayout(dialog)
-        for widget in (cookies, storage, QLabel(f"Unduhan: {DOWNLOAD_DIR}"), buttons):
+        full = QPushButton("Layar penuh (F11)")
+        full.clicked.connect(lambda _=False: dialog.done(2))
+        for widget in (full, cookies, storage, QLabel(f"Unduhan: {DOWNLOAD_DIR}"), buttons):
             layout.addWidget(widget)
-        if dialog.exec():
+        result = dialog.exec()
+        if result == 2:
+            self.set_fullscreen(True)
+        elif result:
             # self.settings tetap dipakai sampai ditutup; yang baru berlaku saat dibuka lagi
             save_json(SETTINGS_FILE, {**load_json(SETTINGS_FILE, {}),
                                       "save_cookies": cookies.isChecked(),
@@ -687,7 +740,7 @@ class Browser(QWidget):
 
     def changeEvent(self, event):
         if event.type() == QEvent.Type.WindowStateChange and self.layout():
-            margin = 0 if self.isMaximized() else 4
+            margin = 0 if self.isMaximized() or self.isFullScreen() else 4
             self.layout().setContentsMargins(margin, margin, margin, margin)
         super().changeEvent(event)
 
@@ -701,7 +754,7 @@ class Browser(QWidget):
             edges |= Qt.Edge.TopEdge
         if pos.y() >= self.height() - 5:
             edges |= Qt.Edge.BottomEdge
-        if edges and not self.isMaximized():
+        if edges and not (self.isMaximized() or self.isFullScreen()):
             self.windowHandle().startSystemResize(edges)
 
 
