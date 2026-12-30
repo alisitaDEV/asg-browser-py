@@ -6,14 +6,16 @@ import shutil
 import sys
 from pathlib import Path
 from urllib.parse import quote_plus
+from uuid import uuid4
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt, QUrl
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile,
                                    QWebEngineSettings, QWebEngineUrlRequestInterceptor)
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox,
-                             QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+                             QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMenu, QMessageBox, QPushButton,
                              QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
@@ -22,6 +24,11 @@ SETTINGS_FILE = CONFIG_DIR / "settings.json"
 BOOKMARK_FILE = CONFIG_DIR / "bookmarks.json"
 PROFILE_DIR = CONFIG_DIR / "profile"
 DOWNLOAD_DIR = Path.home() / "Downloads" / ".asg-browser"
+CONTAINER_FILE = CONFIG_DIR / "containers.json"
+COLORS = ["#4aa3ff", "#ff9640", "#4cd37a", "#ff6b9a", "#b388ff", "#ffd54a"]
+DEFAULT_CONTAINERS = [{"id": f"c{i}", "name": name, "color": COLORS[i]}
+                      for i, name in enumerate(("Pribadi", "Kerja", "Belanja"))]
+ICONS = ["●", "■", "▲", "◆", "★", "♥", "♣", "♠", "⚑", "✿", "☂", "⚙"]
 SEARCH_URL = "https://duckduckgo.com/?q="
 
 STYLE = """
@@ -60,6 +67,15 @@ def wipe(settings):
     if not (keep_cookie or keep_storage):
         shutil.rmtree(PROFILE_DIR, ignore_errors=True)
         return
+    ids = {c["id"] for c in load_json(CONTAINER_FILE, DEFAULT_CONTAINERS)}
+    for folder in PROFILE_DIR.glob("containers/*"):
+        if folder.name not in ids:
+            shutil.rmtree(folder, ignore_errors=True)
+    for folder in [PROFILE_DIR, *PROFILE_DIR.glob("containers/*")]:
+        wipe_folder(folder, keep_cookie, keep_storage)
+
+
+def wipe_folder(folder, keep_cookie, keep_storage):
     names = ["Visited Links", "History", "Cache", "Network Persistent State"]
     if not keep_cookie:
         names += ["Cookies", "Cookies-journal"]
@@ -67,7 +83,7 @@ def wipe(settings):
         names += ["Local Storage", "Session Storage", "IndexedDB", "Service Worker",
                   "databases", "File System", "WebStorage", "shared_proto_db"]
     for name in names:
-        target = PROFILE_DIR / name
+        target = folder / name
         if target.is_dir():
             shutil.rmtree(target, ignore_errors=True)
         else:
@@ -80,13 +96,15 @@ class Privacy(QWebEngineUrlRequestInterceptor):
         info.setHttpHeader(b"Sec-GPC", b"1")
 
 
-def make_profile(settings, parent):
+def make_profile(settings, parent, container_id=None):
     keep = settings["save_cookies"] or settings["save_storage"]
     # Profil tanpa nama = off-the-record (semua data hanya di memori)
-    profile = QWebEngineProfile("asg", parent) if keep else QWebEngineProfile(parent)
+    name = f"asg-{container_id}" if container_id else "asg"
+    folder = PROFILE_DIR / "containers" / container_id if container_id else PROFILE_DIR
+    profile = QWebEngineProfile(name, parent) if keep else QWebEngineProfile(parent)
     if keep:
-        profile.setPersistentStoragePath(str(PROFILE_DIR))
-        profile.setCachePath(str(PROFILE_DIR / "Cache"))
+        profile.setPersistentStoragePath(str(folder))
+        profile.setCachePath(str(folder / "Cache"))
         policy = QWebEngineProfile.PersistentCookiesPolicy
         profile.setPersistentCookiesPolicy(
             policy.ForcePersistentCookies if settings["save_cookies"]
@@ -107,13 +125,13 @@ def make_profile(settings, parent):
 
 
 class View(QWebEngineView):
-    def __init__(self, browser):
+    def __init__(self, browser, container=None):
         super().__init__()
-        self.browser = browser
-        self.setPage(QWebEnginePage(browser.profile, self))
+        self.browser, self.container = browser, container
+        self.setPage(QWebEnginePage(browser.profile_for(container), self))
 
     def createWindow(self, _type):  # link target=_blank dibuka di tab baru
-        return self.browser.add_tab()
+        return self.browser.add_tab(container=self.container)
 
 
 class TitleBar(QWidget):
@@ -134,10 +152,62 @@ def button(text, slot, tip):
     return b
 
 
+def container_icon(item):
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    font = painter.font()
+    font.setPixelSize(28)
+    painter.setFont(font)
+    painter.setPen(QColor(item["color"]))
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, item.get("icon", ICONS[0]))
+    painter.end()
+    return QIcon(pixmap)
+
+
+def edit_container(parent, item):
+    """Dialog nama, ikon, dan warna. Mengembalikan data baru, atau None jika batal."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Container")
+    name = QLineEdit(item["name"], placeholderText="Nama container")
+    icons = QComboBox()
+    color = [item["color"]]
+    pick = QPushButton("Pilih warna")
+
+    def refresh():
+        for i in range(icons.count()):
+            icons.setItemIcon(i, container_icon({"icon": icons.itemText(i), "color": color[0]}))
+        pick.setIcon(container_icon({"icon": "■", "color": color[0]}))
+
+    def choose():
+        chosen = QColorDialog.getColor(QColor(color[0]), dialog, "Warna container")
+        if chosen.isValid():
+            color[0] = chosen.name()
+            refresh()
+
+    icons.addItems(ICONS)
+    icons.setCurrentText(item.get("icon", ICONS[0]))
+    pick.clicked.connect(choose)
+    refresh()
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
+                               | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout = QVBoxLayout(dialog)
+    for widget in (name, icons, pick, buttons):
+        layout.addWidget(widget)
+    if dialog.exec() and name.text().strip():
+        return {**item, "name": name.text().strip(),
+                "icon": icons.currentText(), "color": color[0]}
+    return None
+
+
 class Browser(QWidget):
     def __init__(self, profile, settings):
         super().__init__()
         self.profile, self.settings = profile, settings
+        self.profiles = {}  # satu profil terpisah per container
+        self.containers = load_json(CONTAINER_FILE, DEFAULT_CONTAINERS)
         self.setWindowTitle("ASG Browser")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.resize(1100, 720)
@@ -155,6 +225,10 @@ class Browser(QWidget):
         row1.addWidget(self.tabs)
         add = button("+", self.add_tab, "Tab baru (Ctrl+T)")
         add.setObjectName("add")
+        add.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        add.customContextMenuRequested.connect(
+            lambda pos: self.container_menu.exec(add.mapToGlobal(pos)))
+        add.setToolTip("Tab baru (Ctrl+T), klik kanan untuk container")
         row1.addWidget(add)
         row1.addStretch(1)
         row1.addWidget(button("—", self.showMinimized, "Minimize"))
@@ -172,6 +246,9 @@ class Browser(QWidget):
         row2.addWidget(self.url, 1)
         menu_btn = button("☰", lambda: None, "Menu")
         menu = QMenu(self)
+        self.container_menu = menu.addMenu("Tab container baru")
+        self.container_menu.aboutToShow.connect(self.fill_containers)
+        self.fill_containers()
         menu.addAction("Tambah ke bookmark", self.add_bookmark)
         menu.addAction("Daftar bookmark", self.show_bookmarks)
         menu.addAction("Pengaturan", self.show_settings)
@@ -200,8 +277,97 @@ class Browser(QWidget):
     def view(self):
         return self.stack.currentWidget()
 
-    def add_tab(self, url=None):
-        view = View(self)
+    def profile_for(self, container):
+        if not container:
+            return self.profile
+        cid = container["id"]
+        if cid not in self.profiles:
+            self.profiles[cid] = make_profile(self.settings, QApplication.instance(), cid)
+            self.profiles[cid].downloadRequested.connect(self.download)
+        return self.profiles[cid]
+
+    def fill_containers(self):
+        self.container_menu.clear()
+        for item in self.containers:
+            self.container_menu.addAction(
+                container_icon(item), item["name"],
+                lambda *_, c=item: self.add_tab(container=c))
+        self.container_menu.addSeparator()
+        self.container_menu.addAction("Buat container...", lambda *_: self.new_container())
+        self.container_menu.addAction("Kelola container...", lambda *_: self.manage_containers())
+
+    def new_container(self):
+        item = edit_container(self, {"id": uuid4().hex[:8], "name": "", "icon": ICONS[0],
+                                     "color": COLORS[len(self.containers) % len(COLORS)]})
+        if item:
+            self.containers.append(item)
+            save_json(CONTAINER_FILE, self.containers)
+            self.add_tab(container=item)
+
+    def manage_containers(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Kelola container")
+        dialog.resize(360, 300)
+        items = QListWidget()
+
+        def fill():
+            items.clear()
+            for c in self.containers:
+                items.addItem(QListWidgetItem(container_icon(c), c["name"]))
+
+        def edit():
+            row = items.currentRow()
+            if row < 0:
+                return
+            new = edit_container(dialog, self.containers[row])
+            if new:
+                self.containers[row].update(new)  # tab terbuka memakai data yang sama
+                save_json(CONTAINER_FILE, self.containers)
+                for index in range(self.stack.count()):
+                    view = self.stack.widget(index)
+                    if view.container is self.containers[row]:
+                        self.mark_tab(index, view.container)
+                        self.set_title(view, view.title())
+                fill()
+
+        def delete():
+            row = items.currentRow()
+            if row < 0:
+                return
+            item = self.containers[row]
+            answer = QMessageBox.question(
+                dialog, "Hapus container",
+                f"Hapus {item['name']}? Tab dan data login-nya ikut dihapus.")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            for index in reversed(range(self.stack.count())):
+                if self.stack.widget(index).container is item:
+                    self.close_tab(index)
+            if item["id"] in self.profiles:
+                self.profiles[item["id"]].cookieStore().deleteAllCookies()
+            self.containers.pop(row)
+            save_json(CONTAINER_FILE, self.containers)
+            fill()
+
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(items)
+        for text, slot in (("Ubah...", edit), ("Hapus", delete)):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _=False, f=slot: f())
+            layout.addWidget(b)
+        items.itemDoubleClicked.connect(lambda _: edit())
+        fill()
+        dialog.exec()
+
+    def mark_tab(self, index, container):
+        mark = QLabel()
+        mark.setPixmap(container_icon(container).pixmap(14, 14))
+        mark.setStyleSheet("background:transparent;")
+        mark.setToolTip(f"Container: {container['name']}")
+        self.tabs.setTabButton(index, QTabBar.ButtonPosition.LeftSide, mark)
+
+    def add_tab(self, url=None, container=None):
+        view = View(self, container)
         self.stack.addWidget(view)
         index = self.tabs.addTab("Tab baru")
         close = button("✕", lambda: self.close_tab(self.stack.indexOf(view)), "Tutup tab (Ctrl+W)")
@@ -214,6 +380,8 @@ class Browser(QWidget):
         box.setContentsMargins(0, 0, 6, 0)
         box.addWidget(close)
         self.tabs.setTabButton(index, QTabBar.ButtonPosition.RightSide, holder)
+        if container:
+            self.mark_tab(index, container)
         view.iconChanged.connect(
             lambda icon, v=view: self.tabs.setTabIcon(self.stack.indexOf(v), icon))
         view.titleChanged.connect(lambda title, v=view: self.set_title(v, title))
@@ -229,7 +397,8 @@ class Browser(QWidget):
     def set_title(self, view, title):
         index = self.stack.indexOf(view)
         self.tabs.setTabText(index, title or "Tab baru")
-        self.tabs.setTabToolTip(index, title)
+        name = view.container["name"] + ": " if view.container else ""
+        self.tabs.setTabToolTip(index, name + title)
 
     def set_url(self, view, url):
         if view is self.view():
@@ -384,12 +553,16 @@ def main():
                 **load_json(SETTINGS_FILE, {})}
     wipe(settings)  # bersihkan sisa sesi sebelumnya (termasuk jika sempat crash)
     app = QApplication(sys.argv)
+    app.setDesktopFileName("asg-browser")  # agar ikon taskbar cocok dengan menu
     app.setStyleSheet(STYLE)
     profile = make_profile(settings, app)
     window = Browser(profile, settings)
     window.show()
     code = app.exec()
+    window_profiles = list(window.profiles.values())
     sip.delete(window)   # halaman harus dihapus sebelum profil
+    for extra in window_profiles:
+        sip.delete(extra)
     sip.delete(profile)
     # Pakai pengaturan terbaru, jadi data yang baru dimatikan langsung dihapus
     wipe({**settings, **load_json(SETTINGS_FILE, {})})
