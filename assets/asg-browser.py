@@ -27,6 +27,7 @@ BOOKMARK_FILE = CONFIG_DIR / "bookmarks.json"
 PROFILE_DIR = CONFIG_DIR / "profile"
 DOWNLOAD_DIR = Path.home() / "Downloads" / ".asg-browser"
 CONTAINER_FILE = CONFIG_DIR / "containers.json"
+SESSION_FILE = CONFIG_DIR / "session.json"
 COLORS = ["#4aa3ff", "#ff9640", "#4cd37a", "#ff6b9a", "#b388ff", "#ffd54a"]
 DEFAULT_CONTAINERS = [{"id": f"c{i}", "name": name, "color": COLORS[i]}
                       for i, name in enumerate(("Pribadi", "Kerja", "Belanja"))]
@@ -405,7 +406,35 @@ class Browser(QWidget):
         self.escape = QShortcut(QKeySequence("Escape"), self,
                                 lambda: self.set_fullscreen(False))
         self.escape.setEnabled(False)  # Esc hanya diambil saat layar penuh
-        self.add_tab()
+        self.restore_session()
+
+    # --- sesi tab ---
+    def restore_session(self):
+        session = load_json(SESSION_FILE, {}) if self.settings["restore_tabs"] else {}
+        containers = {c["id"]: c for c in self.containers}
+        for tab in session.get("tabs", []):
+            self.add_tab(tab["url"] or None, containers.get(tab["container"]))
+        if self.tabs.count():
+            self.tabs.setCurrentIndex(session.get("current", 0))
+        else:
+            self.add_tab()
+
+    def save_session(self):
+        current = {**self.settings, **load_json(SETTINGS_FILE, {})}
+        if not current["restore_tabs"]:
+            SESSION_FILE.unlink(missing_ok=True)
+            return
+        tabs = []
+        for index in range(self.stack.count()):
+            view = self.stack.widget(index)
+            url = view.url() if not view.url().isEmpty() else view.page().requestedUrl()
+            tabs.append({"url": url.toString(),
+                         "container": view.container["id"] if view.container else None})
+        save_json(SESSION_FILE, {"tabs": tabs, "current": self.tabs.currentIndex()})
+
+    def closeEvent(self, event):
+        self.save_session()
+        super().closeEvent(event)
 
     # --- layar penuh ---
     def set_fullscreen(self, on):
@@ -734,8 +763,11 @@ class Browser(QWidget):
         dialog.setWindowTitle("Pengaturan")
         cookies = QCheckBox("Simpan cookie setelah aplikasi ditutup")
         storage = QCheckBox("Simpan localStorage dan data situs")
-        cookies.setChecked(self.settings["save_cookies"])
-        storage.setChecked(self.settings["save_storage"])
+        current = {**self.settings, **load_json(SETTINGS_FILE, {})}
+        cookies.setChecked(current["save_cookies"])
+        storage.setChecked(current["save_storage"])
+        restore = QCheckBox("Buka kembali tab terakhir saat aplikasi dibuka")
+        restore.setChecked(current["restore_tabs"])
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
                                    | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -743,7 +775,7 @@ class Browser(QWidget):
         layout = QVBoxLayout(dialog)
         full = QPushButton("Layar penuh (F11)")
         full.clicked.connect(lambda _=False: dialog.done(2))
-        for widget in (full, cookies, storage, QLabel(f"Unduhan: {DOWNLOAD_DIR}"), buttons):
+        for widget in (full, restore, cookies, storage, QLabel(f"Unduhan: {DOWNLOAD_DIR}"), buttons):
             layout.addWidget(widget)
         result = dialog.exec()
         if result == 2:
@@ -752,7 +784,10 @@ class Browser(QWidget):
             # self.settings tetap dipakai sampai ditutup; yang baru berlaku saat dibuka lagi
             save_json(SETTINGS_FILE, {**load_json(SETTINGS_FILE, {}),
                                       "save_cookies": cookies.isChecked(),
-                                      "save_storage": storage.isChecked()})
+                                      "save_storage": storage.isChecked(),
+                                      "restore_tabs": restore.isChecked()})
+            if not restore.isChecked():
+                SESSION_FILE.unlink(missing_ok=True)
             QMessageBox.information(self, "Pengaturan",
                                     "Tutup lalu buka lagi ASG Browser untuk menerapkan.")
 
@@ -786,7 +821,7 @@ class Browser(QWidget):
 
 def main():
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    settings = {"save_cookies": False, "save_storage": False, "adblock": True,
+    settings = {"save_cookies": False, "save_storage": False, "adblock": True, "restore_tabs": False,
                 **load_json(SETTINGS_FILE, {})}
     ADBLOCK.enabled = settings["adblock"]
     ADBLOCK.load()
