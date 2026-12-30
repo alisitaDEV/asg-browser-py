@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """ASG Browser: browser sederhana yang mengutamakan privasi (PyQt6 + QtWebEngine)."""
+import faulthandler
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ from urllib.parse import quote_plus
 from uuid import uuid4
 
 from PyQt6 import sip
+from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
 from PyQt6.QtCore import QEvent, Qt, QUrl
 from PyQt6.QtGui import (QColor, QIcon, QKeySequence, QPainter, QPixmap,
                          QShortcut)
@@ -179,6 +181,10 @@ class View(QWebEngineView):
         self.page().settings().setAttribute(
             QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
         self.page().fullScreenRequested.connect(browser.page_fullscreen)
+        self.page().findTextFinished.connect(
+            lambda result: browser.find_result(self, result))
+        self.printRequested.connect(lambda: browser.print_page(self))
+        self.printFinished.connect(browser.print_done)
         self.setPage(QWebEnginePage(browser.profile_for(container), self))
 
     def contextMenuEvent(self, event):
@@ -384,30 +390,50 @@ class Browser(QWidget):
         blocker.setChecked(ADBLOCK.enabled)
         blocker.toggled.connect(self.set_adblock)
         menu.addAction("Perbarui daftar blokir", lambda *_: self.update_adblock())
+        menu.addAction("Cari di halaman (Ctrl+F)", lambda *_: self.open_find())
+        menu.addAction("Cetak (Ctrl+P)", lambda *_: self.print_page())
         menu.addAction("Pengaturan", self.show_settings)
         menu.addAction("Tentang", self.about)
         menu_btn.setMenu(menu)
         menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         row2.addWidget(menu_btn)
 
+        self.find_view = self.printer = self.print_view = None
+        self.findbar = QWidget()
+        find_row = QHBoxLayout(self.findbar)
+        find_row.addStretch(1)
+        self.find_input = QLineEdit(placeholderText="Cari di halaman")
+        self.find_input.setFixedWidth(260)
+        self.find_input.textChanged.connect(lambda _: self.find())
+        self.find_input.returnPressed.connect(lambda: self.find(
+            bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)))
+        self.find_count = QLabel()
+        find_row.addWidget(self.find_input)
+        find_row.addWidget(self.find_count)
+        find_row.addWidget(button("↑", lambda: self.find(True), "Sebelumnya (Shift+Enter)"))
+        find_row.addWidget(button("↓", self.find, "Berikutnya (Enter)"))
+        find_row.addWidget(button("✕", self.close_find, "Tutup (Esc)"))
+        self.findbar.hide()
         self.status = QLabel()
         self.status.hide()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)  # tepi untuk ubah ukuran
         layout.addWidget(top)
         layout.addWidget(self.navbar)
+        layout.addWidget(self.findbar)
         layout.addWidget(split, 1)
         layout.addWidget(self.status)
 
         for keys, slot in (("Ctrl+T", self.add_tab),
                            ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
-                           ("Ctrl+L", self.focus_url), ("F12", lambda: self.view().toggle_devtools()), ("F5", lambda: self.view().reload())):
+                           ("Ctrl+L", self.focus_url), ("Ctrl+F", self.open_find),
+                            ("Ctrl+P", lambda: self.print_page()), ("F12", lambda: self.view().toggle_devtools()), ("F5", lambda: self.view().reload())):
             QShortcut(QKeySequence(keys), self, slot)
         QShortcut(QKeySequence("F11"), self,
                   lambda: self.set_fullscreen(not self.fullscreen))
         self.escape = QShortcut(QKeySequence("Escape"), self,
-                                lambda: self.set_fullscreen(False))
-        self.escape.setEnabled(False)  # Esc hanya diambil saat layar penuh
+                                self.on_escape)
+        self.escape.setEnabled(False)  # Esc hanya diambil bila dibutuhkan
         self.restore_session()
 
     # --- sesi tab ---
@@ -436,7 +462,68 @@ class Browser(QWidget):
 
     def closeEvent(self, event):
         self.save_session()
+        # Proses yang macet setelah ditutup mengunci localStorage sesi berikutnya,
+        # jadi paksa berhenti bila 15 detik kemudian masih hidup
+        faulthandler.dump_traceback_later(15, exit=True)
         super().closeEvent(event)
+
+    # --- cari di halaman & cetak ---
+    def update_escape(self):
+        self.escape.setEnabled(self.fullscreen or not self.findbar.isHidden())
+
+    def on_escape(self):
+        if self.findbar.isHidden():
+            self.set_fullscreen(False)
+        else:
+            self.close_find()
+
+    def open_find(self):
+        self.findbar.show()
+        self.update_escape()
+        self.find_input.setFocus()
+        self.find_input.selectAll()
+        self.find()
+
+    def find(self, backward=False):
+        if self.findbar.isHidden():
+            return
+        self.find_view = self.view()
+        flags = QWebEnginePage.FindFlag(0)
+        if backward:
+            flags = QWebEnginePage.FindFlag.FindBackward
+        text = self.find_input.text()
+        self.find_view.findText(text, flags)
+        if not text:
+            self.find_count.clear()
+
+    def find_result(self, view, result):
+        if view is self.find_view and self.find_input.text():
+            self.find_count.setText(f"{result.activeMatch()}/{result.numberOfMatches()}")
+
+    def close_find(self):
+        if self.findbar.isHidden():
+            return
+        if self.find_view and not sip.isdeleted(self.find_view):
+            self.find_view.findText("")  # hapus sorotan
+            self.find_view.setFocus()
+        self.find_view = None
+        self.find_count.clear()
+        self.findbar.hide()
+        self.update_escape()
+
+    def print_page(self, view=None):
+        view = view or self.view()
+        if self.printer or view.url().isEmpty():
+            return
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        if QPrintDialog(printer, self).exec():
+            self.printer, self.print_view = printer, view
+            self.notify("Mencetak...")
+            view.print(printer)
+
+    def print_done(self, success):
+        self.printer = self.print_view = None
+        self.notify("Cetak selesai" if success else "Gagal mencetak")
 
     # --- layar penuh ---
     def set_fullscreen(self, on):
@@ -445,7 +532,7 @@ class Browser(QWidget):
         self.fullscreen = on
         self.top.setVisible(not on)
         self.navbar.setVisible(not on)
-        self.escape.setEnabled(on)
+        self.update_escape()
         if on:
             self.was_maximized = self.isMaximized()
             self.showFullScreen()
@@ -630,6 +717,7 @@ class Browser(QWidget):
 
     def switch(self, index):
         if 0 <= index < self.stack.count():
+            self.close_find()
             self.stack.setCurrentIndex(index)
             self.set_url(self.view(), self.view().url())
             self.sync_devtools()
@@ -653,6 +741,8 @@ class Browser(QWidget):
         if self.tabs.count() == 1:
             self.add_tab()
         view = self.stack.widget(index)
+        if view is self.print_view:
+            self.printer = self.print_view = None
         self.stack.removeWidget(view)
         self.tabs.removeTab(index)
         if view.devtools:
