@@ -175,6 +175,17 @@ class View(QWebEngineView):
         self.browser, self.container = browser, container
         self.setPage(QWebEnginePage(browser.profile_for(container), self))
 
+    def contextMenuEvent(self, event):
+        menu = self.createStandardContextMenu()
+        link = QUrl(self.lastContextMenuRequest().linkUrl())
+        if not link.isEmpty():
+            menu.addSeparator()
+            self.browser.add_targets(
+                menu.addMenu("Buka link di container"),
+                lambda container: self.browser.add_tab(link, container))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
     def createWindow(self, _type):  # link target=_blank dibuka di tab baru
         return self.browser.add_tab(container=self.container)
 
@@ -262,6 +273,8 @@ class Browser(QWidget):
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.currentChanged.connect(self.switch)
+        self.tabs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self.tab_menu)
         self.stack = QStackedWidget()
 
         top = TitleBar()
@@ -416,10 +429,45 @@ class Browser(QWidget):
         mark.setToolTip(f"Container: {container['name']}")
         self.tabs.setTabButton(index, QTabBar.ButtonPosition.LeftSide, mark)
 
-    def add_tab(self, url=None, container=None):
+    def add_targets(self, menu, action, skip=False):
+        """Isi menu dengan pilihan container. skip = container yang tidak ditampilkan."""
+        if skip is not None:
+            menu.addAction("Tanpa container", lambda *_: action(None))
+        for item in self.containers:
+            if item is not skip:
+                menu.addAction(container_icon(item), item["name"],
+                               lambda *_, c=item: action(c))
+
+    def tab_menu(self, pos):
+        index = self.tabs.tabAt(pos)
+        if index < 0:
+            return
+        view = self.stack.widget(index)
+        current = view.container
+        label = current["name"] if current else "tanpa container"
+        menu = QMenu(self)
+        menu.addAction(f"Tab baru ({label})",
+                       lambda *_: self.add_tab(container=current))
+        self.add_targets(menu.addMenu("Pindah ke container"),
+                         lambda c: self.move_tab(view, c), skip=current)
+        menu.addSeparator()
+        menu.addAction("Tutup tab",
+                       lambda *_: self.close_tab(self.stack.indexOf(view)))
+        menu.exec(self.tabs.mapToGlobal(pos))
+        menu.deleteLater()
+
+    def move_tab(self, view, container):
+        # Halaman dimuat ulang dengan profil container tujuan
+        index = self.stack.indexOf(view)
+        url = view.url()
+        self.add_tab(None if url.isEmpty() else url, container, index)
+        self.close_tab(index + 1)
+
+    def add_tab(self, url=None, container=None, index=None):
         view = View(self, container)
-        self.stack.addWidget(view)
-        index = self.tabs.addTab("Tab baru")
+        index = self.stack.count() if index is None else index
+        self.stack.insertWidget(index, view)
+        self.tabs.insertTab(index, "Tab baru")
         close = button("✕", lambda: self.close_tab(self.stack.indexOf(view)), "Tutup tab (Ctrl+W)")
         close.setObjectName("tabclose")
         close.setFixedSize(18, 18)
