@@ -42,7 +42,7 @@ QPushButton { background:transparent; border:0; border-radius:14px; padding:6px 
 QToolButton:hover, QPushButton:hover { background:#2d3d4d; }
 QToolButton#close:hover { background:#c0392b; }
 QToolButton::menu-indicator { image:none; width:0; }
-QTabBar::tab { background:transparent; border:1px solid transparent; border-radius:14px; height:26px; width:190px; padding:2px 8px; margin:2px 3px; }
+QTabBar::tab { background:transparent; border:1px solid transparent; border-radius:14px; height:26px; padding:2px 8px; margin:2px 3px; }
 QTabBar::tab:hover { background:#22303d; }
 QTabBar::tab:selected { background:#0f1720; border:1px solid qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff9640, stop:0.5 #c060c0, stop:1 #3fb6a8); }
 QToolButton#tabclose { border-radius:9px; }
@@ -184,6 +184,9 @@ class View(QWebEngineView):
         menu = self.createStandardContextMenu()
         link = QUrl(self.lastContextMenuRequest().linkUrl())
         if not link.isEmpty():
+            action = QWebEnginePage.WebAction
+            for unused in (action.Back, action.Forward, action.Reload):
+                menu.removeAction(self.pageAction(unused))
             menu.addSeparator()
             self.browser.add_targets(
                 menu.addMenu("Buka link di container"),
@@ -223,7 +226,30 @@ class View(QWebEngineView):
         return self.browser.add_tab(container=self.container)
 
 
+class TabBar(QTabBar):
+    """Lebar tab menyusut saat tab makin banyak, seperti Firefox."""
+    MIN_WIDTH, MAX_WIDTH = 76, 200
+
+    def tabSizeHint(self, index):
+        size = super().tabSizeHint(index)
+        available = self.parentWidget().width() - 190  # sisakan + dan tombol jendela
+        width = available // max(self.count(), 1)
+        size.setWidth(max(self.MIN_WIDTH, min(width, self.MAX_WIDTH)))
+        return size
+
+    def minimumTabSizeHint(self, index):
+        return self.tabSizeHint(index)
+
+    def refit(self):
+        self.setElideMode(Qt.TextElideMode.ElideRight)  # memaksa hitung ulang
+        self.updateGeometry()
+
+
 class TitleBar(QWidget):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.findChild(TabBar).refit()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.window().windowHandle().startSystemMove()
@@ -302,7 +328,7 @@ class Browser(QWidget):
         self.resize(1100, 720)
         profile.downloadRequested.connect(self.download)
 
-        self.tabs = QTabBar(expanding=False, drawBase=False)
+        self.tabs = TabBar(expanding=False, drawBase=False)
         self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.currentChanged.connect(self.switch)
