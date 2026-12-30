@@ -556,7 +556,7 @@ class Browser(QWidget):
             items.addItem(entry)
 
         def open_mark(entry):
-            self.add_tab(entry.data(Qt.ItemDataRole.UserRole)["url"])
+            self.view().setUrl(QUrl(entry.data(Qt.ItemDataRole.UserRole)["url"]))
             dialog.accept()
 
         def delete_mark():
