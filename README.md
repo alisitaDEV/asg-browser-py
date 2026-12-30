@@ -49,7 +49,7 @@ Memisahkan akun antar tab, mirip Multi-Account Containers di Firefox. Tiap conta
 Ditujukan untuk Linux Mint, Ubuntu, atau Debian versi baru. Skrip juga menyediakan dukungan untuk Fedora dan Arch Linux.
 
 ```bash
-git clone https://github.com/USERNAME/asg-browser.git
+git clone https://github.com/alisitaDEV/asg-browser-py.git
 cd asg-browser
 bash install.sh
 ```
